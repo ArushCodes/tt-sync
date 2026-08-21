@@ -1,0 +1,2 @@
+# tt-sync
+sync reeeggisstoro
