@@ -35,22 +35,39 @@ def authenticate(username, password):
     )
     try:
         with urllib.request.urlopen(req) as resp:
+            # 1. Search all headers case-insensitively
             token = None
             for key, val in resp.headers.items():
                 if key.lower() in ("token", "authorization", "x-auth-token"):
                     if isinstance(val, str) and len(val) > 20:
                         token = val
                         break
+
+            # 2. Search raw response body
+            raw_body = resp.read().decode("utf-8")
             if not token:
-                body = json.loads(resp.read().decode("utf-8"))
-                if isinstance(body, dict):
-                    for k in ("id_token", "jwt", "access_token"):
-                        val = body.get(k)
-                        if isinstance(val, str) and len(val) > 20:
-                            token = val
-                            break
+                try:
+                    body = json.loads(raw_body)
+                    if isinstance(body, dict):
+                        for k in ("id_token", "jwt", "access_token", "token"):
+                            val = body.get(k)
+                            if isinstance(val, str) and len(val) > 20:
+                                token = val
+                                break
+                        if not token and isinstance(body.get("data"), dict):
+                            for k in ("id_token", "jwt", "access_token", "token"):
+                                val = body["data"].get(k)
+                                if isinstance(val, str) and len(val) > 20:
+                                    token = val
+                                    break
+                except Exception:
+                    pass
+
             if not token or not isinstance(token, str):
+                print(f"DEBUG - Response headers: {dict(resp.headers)}")
+                print(f"DEBUG - Response body: {raw_body}")
                 raise ValueError("Could not extract token.")
+
             return token.replace("Bearer ", "").strip()
     except Exception as e:
         print(f"Authentication failed: {e}", file=sys.stderr)
