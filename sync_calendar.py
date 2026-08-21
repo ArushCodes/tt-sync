@@ -3,18 +3,38 @@ import hashlib
 import json
 import os
 import sys
-import urllib.parse
 import urllib.request
 
 AUTH_URL = "https://registro-tapmi-manipal.edtex.in/api//api/authenticate"
 TIMETABLE_URL = "https://registro-tapmi-manipal.edtex.in/api//api/student-term-sessions-for-timetable/8a8280869e224593019e262b498e0551/true"
-CACHE_FILE = "previous_timetable.json"
 
 BASE_HEADERS = {
     "Accept": "application/json, text/plain, */*",
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
     "Referer": "https://registro-tapmi-manipal.edtex.in/",
     "Origin": "https://registro-tapmi-manipal.edtex.in",
+}
+
+# Mapping course names to short display names and faculty first names
+COURSE_MAPPING = {
+    "foundations of psychology": ("Psychology", "Manoj"),
+    "hrm 1101": ("Psychology", "Manoj"),
+    "introduction to sociology": ("Sociology", "Melvin"),
+    "mgt 1101": ("Sociology", "Melvin"),
+    "basic mathematics – i": ("Mathematics", "Ritu"),
+    "basic mathematics - i": ("Mathematics", "Ritu"),
+    "ops 1101": ("Mathematics", "Ritu"),
+    "basics of statistics": ("Statistics", "Sandhiya"),
+    "ops 1102": ("Statistics", "Sandhiya"),
+    "english language and literature - i": ("English", "Aparna"),
+    "english language and literature – i": ("English", "Aparna"),
+    "hrm 1102": ("English", "Aparna"),
+    "working with spreadsheets": ("Spreadsheets", "Pratik"),
+    "ant 1101": ("Spreadsheets", "Pratik"),
+    "introduction to ai": ("AI", "Pallavi"),
+    "its 1101": ("AI", "Pallavi"),
+    "working in groups and team building": ("Team Building", "Arunima"),
+    "hrm 1103": ("Team Building", "Arunima"),
 }
 
 
@@ -35,7 +55,6 @@ def authenticate(username, password):
     )
     try:
         with urllib.request.urlopen(req) as resp:
-            # 1. Search all headers case-insensitively
             token = None
             for key, val in resp.headers.items():
                 if key.lower() in ("token", "authorization", "x-auth-token"):
@@ -43,7 +62,6 @@ def authenticate(username, password):
                         token = val
                         break
 
-            # 2. Search raw response body
             raw_body = resp.read().decode("utf-8")
             if not token:
                 try:
@@ -64,10 +82,7 @@ def authenticate(username, password):
                     pass
 
             if not token or not isinstance(token, str):
-                print(f"DEBUG - Response headers: {dict(resp.headers)}")
-                print(f"DEBUG - Response body: {raw_body}")
-                raise ValueError("Could not extract token.")
-
+                raise ValueError("Could not extract token from login response.")
             return token.replace("Bearer ", "").strip()
     except Exception as e:
         print(f"Authentication failed: {e}", file=sys.stderr)
@@ -86,81 +101,48 @@ def fetch_timetable(token):
         sys.exit(1)
 
 
-def send_ntfy_alert(title, message, topic):
-    if not topic:
-        return
-    url = f"https://ntfy.sh/{topic}"
-    headers = {
-        "Title": title,
-        "Priority": "high",
-        "Tags": "calendar,warning",
-    }
-    req = urllib.request.Request(url, data=message.encode("utf-8"), headers=headers, method="POST")
-    try:
-        urllib.request.urlopen(req)
-    except Exception as e:
-        print(f"Failed to send ntfy alert: {e}")
-
-
-def format_ist(iso_str):
-    if not iso_str:
-        return ""
-    dt = datetime.datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
-    ist_dt = dt.astimezone(datetime.timezone(datetime.timedelta(hours=5, minutes=30)))
-    return ist_dt.strftime("%d %b, %I:%M %p")
-
-
-def detect_changes_and_notify(new_events, ntfy_topic):
-    if not os.path.exists(CACHE_FILE):
-        with open(CACHE_FILE, "w", encoding="utf-8") as f:
-            json.dump(new_events, f)
-        return
-
-    with open(CACHE_FILE, "r", encoding="utf-8") as f:
-        try:
-            old_events = json.load(f)
-        except Exception:
-            old_events = []
-
-    def event_key(e):
-        return f"{e.get('course')}_{e.get('session_number')}_{e.get('title')}"
-
-    old_map = {event_key(e): e for e in old_events}
-    new_map = {event_key(e): e for e in new_events}
-    changes = []
-
-    for k, new_e in new_map.items():
-        if k not in old_map and not new_e.get("is_holiday"):
-            changes.append(
-                f"+ ADDED: {new_e.get('course', new_e.get('title'))} (S{new_e.get('session_number')})\n"
-                f"  Time: {format_ist(new_e.get('start'))} | Room: {new_e.get('classroom_name')}"
-            )
-        elif k in old_map:
-            old_e = old_map[k]
-            if old_e.get("start") != new_e.get("start") or old_e.get("classroom_name") != new_e.get("classroom_name"):
-                changes.append(
-                    f"~ RESCHEDULED: {new_e.get('course', new_e.get('title'))} (S{new_e.get('session_number')})\n"
-                    f"  Old: {format_ist(old_e.get('start'))} ({old_e.get('classroom_name')})\n"
-                    f"  New: {format_ist(new_e.get('start'))} ({new_e.get('classroom_name')})"
-                )
-
-    for k, old_e in old_map.items():
-        if k not in new_map and not old_e.get("is_holiday"):
-            changes.append(
-                f"- CANCELLED: {old_e.get('course', old_e.get('title'))} (S{old_e.get('session_number')}) on {format_ist(old_e.get('start'))}"
-            )
-
-    if changes:
-        alert_body = "\n\n".join(changes)
-        send_ntfy_alert("TAPMI Timetable Updated!", alert_body, ntfy_topic)
-
-    with open(CACHE_FILE, "w", encoding="utf-8") as f:
-        json.dump(new_events, f)
-
-
 def format_iso_to_ical(iso_str):
     dt = datetime.datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
     return dt.astimezone(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
+def get_formatted_summary(item):
+    if item.get("is_holiday"):
+        return f"🎉 {item.get('title', 'Holiday')}"
+
+    course_raw = (item.get("course") or "").strip().lower()
+    title_raw = (item.get("title") or "").strip().lower()
+    session_num = item.get("session_number")
+
+    short_subject = None
+    faculty_name = None
+
+    # Check direct match from course name
+    if course_raw in COURSE_MAPPING:
+        short_subject, faculty_name = COURSE_MAPPING[course_raw]
+    else:
+        # Check if course code in title matches (e.g. HRM 1101)
+        for code, mapping in COURSE_MAPPING.items():
+            if code in title_raw:
+                short_subject, faculty_name = mapping
+                break
+
+    # Fallback to API professor name if not matched
+    if not faculty_name and item.get("professor"):
+        prof = item["professor"].strip().split()
+        faculty_name = prof[0].replace("Dr.", "").replace("Prof.", "").strip() or prof[-1]
+
+    if not short_subject:
+        short_subject = item.get("course") or item.get("title") or "Class"
+
+    # Build: "Subject - S(session) - Faculty"
+    parts = [short_subject]
+    if session_num is not None:
+        parts.append(f"S{session_num}")
+    if faculty_name:
+        parts.append(faculty_name)
+
+    return " - ".join(parts)
 
 
 def generate_ics(events, output_path="public/timetable.ics"):
@@ -184,16 +166,19 @@ def generate_ics(events, output_path="public/timetable.ics"):
         raw = f"{item.get('start')}-{item.get('course')}-{item.get('session_number')}-{item.get('title')}"
         uid = hashlib.md5(raw.encode("utf-8")).hexdigest() + "@tapmi.edtex"
 
-        if item.get("is_holiday"):
-            summary = f"🎉 {item.get('title', 'Holiday')}"
-            desc = "Campus Holiday"
-            location = ""
-        else:
-            course = item.get("course") or item.get("title") or "Class"
-            session = f" (S{item['session_number']})" if item.get("session_number") else ""
-            summary = f"{course}{session}"
-            desc = f"Slot: {item.get('title')}\\nFaculty: {item.get('professor')}\\nSection: {item.get('section')}"
-            location = item.get("classroom_name") or ""
+        summary = get_formatted_summary(item)
+
+        desc_lines = []
+        if item.get("course"):
+            desc_lines.append(f"Course: {item['course']}")
+        if item.get("title"):
+            desc_lines.append(f"Slot: {item['title']}")
+        if item.get("professor"):
+            desc_lines.append(f"Faculty: {item['professor']}")
+        if item.get("section"):
+            desc_lines.append(f"Section: {item['section']}")
+        desc = "\\n".join(desc_lines)
+        location = item.get("classroom_name") or ""
 
         ics_lines.extend([
             "BEGIN:VEVENT",
@@ -216,18 +201,19 @@ def generate_ics(events, output_path="public/timetable.ics"):
     with open("public/index.html", "w", encoding="utf-8") as f:
         f.write("<h1>TAPMI Timetable Sync Active</h1><p><a href='timetable.ics'>Subscribe to timetable.ics</a></p>")
 
+    print(f"Generated {output_path} with {len(events)} events formatted.")
+
 
 def main():
     username = os.environ.get("EDTEX_USERNAME")
     password = os.environ.get("EDTEX_PASSWORD")
-    ntfy_topic = os.environ.get("NTFY_TOPIC")
 
     if not username or not password:
+        print("Missing credentials in environment variables.", file=sys.stderr)
         sys.exit(1)
 
     token = authenticate(username, password)
     events = fetch_timetable(token)
-    detect_changes_and_notify(events, ntfy_topic)
     generate_ics(events)
 
 
