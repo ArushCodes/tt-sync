@@ -3,10 +3,12 @@ import hashlib
 import json
 import os
 import sys
+import urllib.parse
 import urllib.request
 
 AUTH_URL = "https://registro-tapmi-manipal.edtex.in/api//api/authenticate"
 TIMETABLE_URL = "https://registro-tapmi-manipal.edtex.in/api//api/student-term-sessions-for-timetable/8a8280869e224593019e262b498e0551/true"
+CACHE_FILE = "previous_timetable.json"
 
 BASE_HEADERS = {
     "Accept": "application/json, text/plain, */*",
@@ -27,26 +29,20 @@ def authenticate(username, password):
         "rememberMe": True,
         "version": "v1.0.0",
     }
-
     req = urllib.request.Request(
         AUTH_URL,
         data=json.dumps(payload).encode("utf-8"),
         headers={**BASE_HEADERS, "Content-Type": "application/json"},
         method="POST",
     )
-
     try:
         with urllib.request.urlopen(req) as resp:
             token = None
-
-            # 1. Search response headers for the JWT
             for key, val in resp.headers.items():
                 if key.lower() in ("token", "authorization", "x-auth-token"):
                     if isinstance(val, str) and len(val) > 20:
                         token = val
                         break
-
-            # 2. Fallback to response body
             if not token:
                 body = json.loads(resp.read().decode("utf-8"))
                 if isinstance(body, dict):
@@ -55,16 +51,8 @@ def authenticate(username, password):
                         if isinstance(val, str) and len(val) > 20:
                             token = val
                             break
-                    if not token and isinstance(body.get("data"), dict):
-                        val = body["data"].get("token")
-                        if isinstance(val, str) and len(val) > 20:
-                            token = val
-
             if not token or not isinstance(token, str):
-                raise ValueError(
-                    "Could not extract a valid string token from login response."
-                )
-
+                raise ValueError("Could not extract token from response.")
             return token.replace("Bearer ", "").strip()
     except Exception as e:
         print(f"Authentication failed: {e}", file=sys.stderr)
@@ -83,9 +71,82 @@ def fetch_timetable(token):
         sys.exit(1)
 
 
-def create_uid(item):
-    key = f"{item.get('start')}-{item.get('course')}-{item.get('session_number')}-{item.get('title')}"
-    return hashlib.md5(key.encode("utf-8")).hexdigest() + "@tapmi.edtex"
+def send_whatsapp_alert(message, phone, apikey):
+    if not phone or not apikey:
+        return
+    encoded_text = urllib.parse.quote(message)
+    url = f"https://api.callmebot.com/whatsapp.php?phone={phone}&text={encoded_text}&apikey={apikey}"
+    req = urllib.request.Request(url, headers={"User-Agent": "Python-Urllib"})
+    try:
+        urllib.request.urlopen(req)
+        print("WhatsApp alert sent successfully.")
+    except Exception as e:
+        print(f"Failed to send WhatsApp alert: {e}")
+
+
+def format_ist(iso_str):
+    if not iso_str:
+        return ""
+    dt = datetime.datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
+    ist_dt = dt.astimezone(
+        datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+    )
+    return ist_dt.strftime("%d %b, %I:%M %p")
+
+
+def detect_changes_and_notify(new_events, phone, apikey):
+    if not os.path.exists(CACHE_FILE):
+        with open(CACHE_FILE, "w", encoding="utf-8") as f:
+            json.dump(new_events, f)
+        return
+
+    try:
+        with open(CACHE_FILE, "r", encoding="utf-8") as f:
+            old_events = json.load(f)
+    except Exception:
+        old_events = []
+
+    def event_key(e):
+        return f"{e.get('course')}_{e.get('session_number')}_{e.get('title')}"
+
+    old_map = {event_key(e): e for e in old_events}
+    new_map = {event_key(e): e for e in new_events}
+
+    changes = []
+
+    for k, new_e in new_map.items():
+        if k not in old_map:
+            if not new_e.get("is_holiday"):
+                changes.append(
+                    f"➕ *Added:* {new_e.get('course', new_e.get('title'))} (S{new_e.get('session_number')})\n"
+                    f"📅 {format_ist(new_e.get('start'))} | Room: {new_e.get('classroom_name')}"
+                )
+        else:
+            old_e = old_map[k]
+            if (
+                old_e.get("start") != new_e.get("start")
+                or old_e.get("classroom_name") != new_e.get("classroom_name")
+            ):
+                changes.append(
+                    f"🔄 *Rescheduled:* {new_e.get('course', new_e.get('title'))} (S{new_e.get('session_number')})\n"
+                    f"⏰ *Old:* {format_ist(old_e.get('start'))} ({old_e.get('classroom_name')})\n"
+                    f"⏰ *New:* {format_ist(new_e.get('start'))} ({new_e.get('classroom_name')})"
+                )
+
+    for k, old_e in old_map.items():
+        if k not in new_map and not old_e.get("is_holiday"):
+            changes.append(
+                f"❌ *Removed:* {old_e.get('course', old_e.get('title'))} (S{old_e.get('session_number')}) on {format_ist(old_e.get('start'))}"
+            )
+
+    if changes:
+        alert_text = (
+            "📢 *TAPMI Timetable Update Detected!*\n\n" + "\n\n".join(changes)
+        )
+        send_whatsapp_alert(alert_text, phone, apikey)
+
+    with open(CACHE_FILE, "w", encoding="utf-8") as f:
+        json.dump(new_events, f)
 
 
 def format_iso_to_ical(iso_str):
@@ -98,7 +159,6 @@ def generate_ics(events, output_path="public/timetable.ics"):
     now_stamp = datetime.datetime.now(datetime.timezone.utc).strftime(
         "%Y%m%dT%H%M%SZ"
     )
-
     ics_lines = [
         "BEGIN:VCALENDAR",
         "VERSION:2.0",
@@ -115,7 +175,8 @@ def generate_ics(events, output_path="public/timetable.ics"):
 
         dt_start = format_iso_to_ical(item["start"])
         dt_end = format_iso_to_ical(item["end"])
-        uid = create_uid(item)
+        raw = f"{item.get('start')}-{item.get('course')}-{item.get('session_number')}-{item.get('title')}"
+        uid = hashlib.md5(raw.encode("utf-8")).hexdigest() + "@tapmi.edtex"
 
         if item.get("is_holiday"):
             summary = f"🎉 {item.get('title', 'Holiday')}"
@@ -129,15 +190,7 @@ def generate_ics(events, output_path="public/timetable.ics"):
                 else ""
             )
             summary = f"{course}{session}"
-
-            desc_lines = []
-            if item.get("title"):
-                desc_lines.append(f"Slot: {item['title']}")
-            if item.get("professor"):
-                desc_lines.append(f"Faculty: {item['professor']}")
-            if item.get("section"):
-                desc_lines.append(f"Section: {item['section']}")
-            desc = "\\n".join(desc_lines)
+            desc = f"Slot: {item.get('title')}\\nFaculty: {item.get('professor')}\\nSection: {item.get('section')}"
             location = item.get("classroom_name") or ""
 
         ics_lines.extend(
@@ -156,28 +209,29 @@ def generate_ics(events, output_path="public/timetable.ics"):
         )
 
     ics_lines.append("END:VCALENDAR")
-
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
     with open(output_path, "w", encoding="utf-8") as f:
         f.write("\r\n".join(ics_lines))
 
-    print(f"Successfully generated {output_path} with {len(events)} events.")
+    with open("public/index.html", "w", encoding="utf-8") as f:
+        f.write(
+            "<h1>TAPMI Timetable Sync Active</h1><p><a"
+            " href='timetable.ics'>Subscribe to timetable.ics</a></p>"
+        )
 
 
 def main():
     username = os.environ.get("EDTEX_USERNAME")
     password = os.environ.get("EDTEX_PASSWORD")
+    phone = os.environ.get("WHATSAPP_PHONE")
+    apikey = os.environ.get("WHATSAPP_APIKEY")
 
     if not username or not password:
-        print("Missing credentials in environment variables.", file=sys.stderr)
         sys.exit(1)
 
-    print("Logging in to EdTex...")
     token = authenticate(username, password)
-
-    print("Fetching timetable payload...")
     events = fetch_timetable(token)
-
+    detect_changes_and_notify(events, phone, apikey)
     generate_ics(events)
 
 
