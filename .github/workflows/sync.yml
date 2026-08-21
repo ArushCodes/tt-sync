@@ -1,0 +1,48 @@
+name: Sync Timetable Feed
+
+on:
+  schedule:
+    - cron: '0 */3 * * *'  # Runs automatically every 3 hours
+  workflow_dispatch:        # Lets you trigger it manually anytime
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: true
+
+jobs:
+  build-and-deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Run Sync Script
+        env:
+          EDTEX_USERNAME: ${{ secrets.EDTEX_USERNAME }}
+          EDTEX_PASSWORD: ${{ secrets.EDTEX_PASSWORD }}
+        run: python sync_calendar.py
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: 'public'
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
