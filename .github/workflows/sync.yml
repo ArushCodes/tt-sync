@@ -2,8 +2,8 @@ name: Sync Timetable Feed
 
 on:
   schedule:
-    - cron: '0 */3 * * *'  # Runs automatically every 3 hours
-  workflow_dispatch:        # Lets you trigger it manually anytime
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -29,11 +29,20 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Run Sync Script
+      - name: Run Sync Script & Detect Changes
         env:
           EDTEX_USERNAME: ${{ secrets.EDTEX_USERNAME }}
           EDTEX_PASSWORD: ${{ secrets.EDTEX_PASSWORD }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
         run: python sync_calendar.py
+
+      - name: Commit and Push Cached State
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          git add previous_timetable.json
+          git commit -m "Update timetable cache snapshot" || exit 0
+          git push
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
