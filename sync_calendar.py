@@ -37,20 +37,34 @@ def authenticate(username, password):
 
     try:
         with urllib.request.urlopen(req) as resp:
-            token = resp.headers.get("token") or resp.headers.get(
-                "Authorization"
-            )
-            body = json.loads(resp.read().decode("utf-8"))
+            token = None
 
-            if not token and isinstance(body, dict):
-                token = (
-                    body.get("id_token")
-                    or body.get("token")
-                    or body.get("data", {}).get("token")
+            # 1. Search response headers for the JWT
+            for key, val in resp.headers.items():
+                if key.lower() in ("token", "authorization", "x-auth-token"):
+                    if isinstance(val, str) and len(val) > 20:
+                        token = val
+                        break
+
+            # 2. Fallback to response body
+            if not token:
+                body = json.loads(resp.read().decode("utf-8"))
+                if isinstance(body, dict):
+                    for k in ("id_token", "jwt", "access_token"):
+                        val = body.get(k)
+                        if isinstance(val, str) and len(val) > 20:
+                            token = val
+                            break
+                    if not token and isinstance(body.get("data"), dict):
+                        val = body["data"].get("token")
+                        if isinstance(val, str) and len(val) > 20:
+                            token = val
+
+            if not token or not isinstance(token, str):
+                raise ValueError(
+                    "Could not extract a valid string token from login response."
                 )
 
-            if not token:
-                raise ValueError("Could not extract token from response.")
             return token.replace("Bearer ", "").strip()
     except Exception as e:
         print(f"Authentication failed: {e}", file=sys.stderr)
@@ -158,8 +172,12 @@ def main():
         print("Missing credentials in environment variables.", file=sys.stderr)
         sys.exit(1)
 
+    print("Logging in to EdTex...")
     token = authenticate(username, password)
+
+    print("Fetching timetable payload...")
     events = fetch_timetable(token)
+
     generate_ics(events)
 
 
