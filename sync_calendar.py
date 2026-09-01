@@ -214,6 +214,18 @@ def main():
 
     token = authenticate(username, password)
     events = fetch_timetable(token)
+
+    # Merge custom events if submitted via form
+    if os.path.exists("custom_events.json"):
+        try:
+            with open("custom_events.json", "r", encoding="utf-8") as f:
+                custom_events = json.load(f)
+                if isinstance(custom_events, list):
+                    events.extend(custom_events)
+                    print(f"Loaded {len(custom_events)} manual events.")
+        except Exception as e:
+            print(f"Error reading custom_events.json: {e}")
+
     generate_ics(events)
 
 
