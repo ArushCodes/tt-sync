@@ -38,12 +38,13 @@ COURSE_MAPPING = {
     "hrm 1103": ("Team Building", "Arunima"),
 }
 
-# Student batch configurations
+# Student batch configurations with exact verified term IDs
 STUDENT_PROFILES = [
     {
         "name": "Arush (Main)",
         "env_user": "EDTEX_USERNAME",
         "env_pass": "EDTEX_PASSWORD",
+        "default_term_id": "8a8280869e224593019e262b498e0551",
         "ics_file": "timetable.ics",
         "cal_name": "TAPMI Classes - S1",
         "include_custom_events": True,
@@ -52,6 +53,7 @@ STUDENT_PROFILES = [
         "name": "IPM 25-30",
         "env_user": "EDTEX_USERNAME_DONNA",
         "env_pass": "EDTEX_PASSWORD_DONNA",
+        "default_term_id": "8a8280869d49352c019e16ca6ca30045",
         "ics_file": "ipm25-30.ics",
         "cal_name": "TAPMI Classes - IPM 25-30",
         "include_custom_events": False,
@@ -110,36 +112,39 @@ def authenticate(username, password):
         return None
 
 
-def fetch_active_term_id(token):
-    """Dynamically fetches the student's current active term ID."""
+def fetch_active_term_id(token, fallback_term_id):
+    """Parses data.terms from /student-terms, or uses the batch's fallback term ID."""
     headers = {**BASE_HEADERS, "token": token}
     req = urllib.request.Request(STUDENT_TERMS_URL, headers=headers)
     try:
         with urllib.request.urlopen(req) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-            terms = data.get("data", [])
+            # Handles data -> terms array
+            terms_data = data.get("data", {})
+            terms = terms_data.get("terms", []) if isinstance(terms_data, dict) else terms_data
             if isinstance(terms, list) and len(terms) > 0:
                 for term in terms:
-                    if term.get("currentTerm") or term.get("active"):
+                    if term.get("isActive") or term.get("currentTerm"):
                         return term.get("id") or term.get("termId")
                 return terms[-1].get("id") or terms[-1].get("termId")
-    except Exception:
-        pass
-    # Fallback to default term id if lookup fails
-    return "8a8280869e224593019e262b498e0551"
+    except Exception as e:
+        print(f"Notice: Term lookup failed ({e}), using default term {fallback_term_id}")
+    
+    return fallback_term_id
 
 
-def fetch_timetable(token):
-    term_id = fetch_active_term_id(token)
+def fetch_timetable(token, default_term_id):
+    term_id = fetch_active_term_id(token, default_term_id)
     timetable_url = f"{TERM_SESSIONS_BASE_URL}/{term_id}/true"
     headers = {**BASE_HEADERS, "token": token}
     req = urllib.request.Request(timetable_url, headers=headers)
     try:
         with urllib.request.urlopen(req) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-            return data.get("data", [])
+            result = data.get("data")
+            return result if isinstance(result, list) else []
     except Exception as e:
-        print(f"Error fetching timetable: {e}", file=sys.stderr)
+        print(f"Error fetching timetable for term {term_id}: {e}", file=sys.stderr)
         return []
 
 
@@ -184,6 +189,7 @@ def get_formatted_summary(item):
 
 
 def generate_ics(events, output_path, cal_name="TAPMI Classes"):
+    events = events or []
     now_stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     ics_lines = [
         "BEGIN:VCALENDAR",
@@ -196,6 +202,8 @@ def generate_ics(events, output_path, cal_name="TAPMI Classes"):
     ]
 
     for item in events:
+        if not item or not isinstance(item, dict):
+            continue
         if not item.get("start") or not item.get("end"):
             continue
 
@@ -247,7 +255,7 @@ def main():
         pwd = os.environ.get(student["env_pass"])
 
         if not user or not pwd:
-            print(f"Skipping {student['name']}: Missing environment variables {student['env_user']}/{student['env_pass']}")
+            print(f"Skipping {student['name']}: Missing environment variable {student['env_user']} or {student['env_pass']}")
             continue
 
         print(f"Processing schedule for {student['name']}...")
@@ -255,7 +263,8 @@ def main():
         if not token:
             continue
 
-        events = fetch_timetable(token)
+        events = fetch_timetable(token, student["default_term_id"])
+        events = events or []
 
         # Merge custom manual events only for your personal profile
         if student.get("include_custom_events") and os.path.exists("custom_events.json"):
@@ -271,7 +280,7 @@ def main():
         output_file = os.path.join("public", student["ics_file"])
         generate_ics(events, output_file, student["cal_name"])
 
-    # Update index.html to list both clean subscription links
+    # Update index.html to list both download links
     with open("public/index.html", "w", encoding="utf-8") as f:
         f.write(
             "<h1>TAPMI Timetable Feeds</h1>"
