@@ -33,14 +33,15 @@ jobs:
         env:
           EDTEX_USERNAME: ${{ secrets.EDTEX_USERNAME }}
           EDTEX_PASSWORD: ${{ secrets.EDTEX_PASSWORD }}
-          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          EDTEX_USERNAME_DONNA: ${{ secrets.EDTEX_USERNAME_DONNA }}
+          EDTEX_PASSWORD_DONNA: ${{ secrets.EDTEX_PASSWORD_DONNA }}
         run: python sync_calendar.py
 
       - name: Commit and Push Cached State
         run: |
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
-          git add previous_timetable.json
+          git add previous_timetable*.json || true
           git commit -m "Update timetable cache snapshot" || exit 0
           git push
 
