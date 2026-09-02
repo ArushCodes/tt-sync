@@ -49,11 +49,11 @@ STUDENT_PROFILES = [
         "include_custom_events": True,
     },
     {
-        "name": "Donna",
+        "name": "IPM 25-30",
         "env_user": "EDTEX_USERNAME_DONNA",
         "env_pass": "EDTEX_PASSWORD_DONNA",
-        "ics_file": "timetable_donna.ics",
-        "cal_name": "TAPMI Classes - Donna",
+        "ics_file": "ipm25-30.ics",
+        "cal_name": "TAPMI Classes - IPM 25-30",
         "include_custom_events": False,
     },
 ]
@@ -271,13 +271,13 @@ def main():
         output_file = os.path.join("public", student["ics_file"])
         generate_ics(events, output_file, student["cal_name"])
 
-    # Update index.html to list both download links
+    # Update index.html to list both clean subscription links
     with open("public/index.html", "w", encoding="utf-8") as f:
         f.write(
             "<h1>TAPMI Timetable Feeds</h1>"
             "<ul>"
             "<li><a href='timetable.ics'>Batch S1 Timetable (Main)</a></li>"
-            "<li><a href='timetable_donna.ics'>Donna Timetable</a></li>"
+            "<li><a href='ipm25-30.ics'>IPM 2025-30 Timetable</a></li>"
             "</ul>"
         )
 
