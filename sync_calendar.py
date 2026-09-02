@@ -6,7 +6,8 @@ import sys
 import urllib.request
 
 AUTH_URL = "https://registro-tapmi-manipal.edtex.in/api//api/authenticate"
-TIMETABLE_URL = "https://registro-tapmi-manipal.edtex.in/api//api/student-term-sessions-for-timetable/8a8280869e224593019e262b498e0551/true"
+TERM_SESSIONS_BASE_URL = "https://registro-tapmi-manipal.edtex.in/api//api/student-term-sessions-for-timetable"
+STUDENT_TERMS_URL = "https://registro-tapmi-manipal.edtex.in/api//api/student-terms"
 
 BASE_HEADERS = {
     "Accept": "application/json, text/plain, */*",
@@ -36,6 +37,26 @@ COURSE_MAPPING = {
     "working in groups and team building": ("Team Building", "Arunima"),
     "hrm 1103": ("Team Building", "Arunima"),
 }
+
+# Student batch configurations
+STUDENT_PROFILES = [
+    {
+        "name": "Arush (Main)",
+        "env_user": "EDTEX_USERNAME",
+        "env_pass": "EDTEX_PASSWORD",
+        "ics_file": "timetable.ics",
+        "cal_name": "TAPMI Classes - S1",
+        "include_custom_events": True,
+    },
+    {
+        "name": "Donna",
+        "env_user": "EDTEX_USERNAME_DONNA",
+        "env_pass": "EDTEX_PASSWORD_DONNA",
+        "ics_file": "timetable_donna.ics",
+        "cal_name": "TAPMI Classes - Donna",
+        "include_custom_events": False,
+    },
+]
 
 
 def authenticate(username, password):
@@ -85,20 +106,41 @@ def authenticate(username, password):
                 raise ValueError("Could not extract token from login response.")
             return token.replace("Bearer ", "").strip()
     except Exception as e:
-        print(f"Authentication failed: {e}", file=sys.stderr)
-        sys.exit(1)
+        print(f"Authentication failed for {username}: {e}", file=sys.stderr)
+        return None
+
+
+def fetch_active_term_id(token):
+    """Dynamically fetches the student's current active term ID."""
+    headers = {**BASE_HEADERS, "token": token}
+    req = urllib.request.Request(STUDENT_TERMS_URL, headers=headers)
+    try:
+        with urllib.request.urlopen(req) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            terms = data.get("data", [])
+            if isinstance(terms, list) and len(terms) > 0:
+                for term in terms:
+                    if term.get("currentTerm") or term.get("active"):
+                        return term.get("id") or term.get("termId")
+                return terms[-1].get("id") or terms[-1].get("termId")
+    except Exception:
+        pass
+    # Fallback to default term id if lookup fails
+    return "8a8280869e224593019e262b498e0551"
 
 
 def fetch_timetable(token):
+    term_id = fetch_active_term_id(token)
+    timetable_url = f"{TERM_SESSIONS_BASE_URL}/{term_id}/true"
     headers = {**BASE_HEADERS, "token": token}
-    req = urllib.request.Request(TIMETABLE_URL, headers=headers)
+    req = urllib.request.Request(timetable_url, headers=headers)
     try:
         with urllib.request.urlopen(req) as resp:
             data = json.loads(resp.read().decode("utf-8"))
             return data.get("data", [])
     except Exception as e:
         print(f"Error fetching timetable: {e}", file=sys.stderr)
-        sys.exit(1)
+        return []
 
 
 def format_iso_to_ical(iso_str):
@@ -117,17 +159,14 @@ def get_formatted_summary(item):
     short_subject = None
     faculty_name = None
 
-    # Check direct match from course name
     if course_raw in COURSE_MAPPING:
         short_subject, faculty_name = COURSE_MAPPING[course_raw]
     else:
-        # Check if course code in title matches (e.g. HRM 1101)
         for code, mapping in COURSE_MAPPING.items():
             if code in title_raw:
                 short_subject, faculty_name = mapping
                 break
 
-    # Fallback to API professor name if not matched
     if not faculty_name and item.get("professor"):
         prof = item["professor"].strip().split()
         faculty_name = prof[0].replace("Dr.", "").replace("Prof.", "").strip() or prof[-1]
@@ -135,7 +174,6 @@ def get_formatted_summary(item):
     if not short_subject:
         short_subject = item.get("course") or item.get("title") or "Class"
 
-    # Build: "Subject - S(session) - Faculty"
     parts = [short_subject]
     if session_num is not None:
         parts.append(f"S{session_num}")
@@ -145,7 +183,7 @@ def get_formatted_summary(item):
     return " - ".join(parts)
 
 
-def generate_ics(events, output_path="public/timetable.ics"):
+def generate_ics(events, output_path, cal_name="TAPMI Classes"):
     now_stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     ics_lines = [
         "BEGIN:VCALENDAR",
@@ -153,7 +191,7 @@ def generate_ics(events, output_path="public/timetable.ics"):
         "PRODID:-//TAPMI Timetable Sync//EN",
         "CALSCALE:GREGORIAN",
         "METHOD:PUBLISH",
-        "X-WR-CALNAME:TAPMI Classes",
+        f"X-WR-CALNAME:{cal_name}",
         "X-WR-TIMEZONE:Asia/Kolkata",
     ]
 
@@ -198,35 +236,50 @@ def generate_ics(events, output_path="public/timetable.ics"):
     with open(output_path, "w", encoding="utf-8") as f:
         f.write("\r\n".join(ics_lines))
 
-    with open("public/index.html", "w", encoding="utf-8") as f:
-        f.write("<h1>TAPMI Timetable Sync Active</h1><p><a href='timetable.ics'>Subscribe to timetable.ics</a></p>")
-
     print(f"Generated {output_path} with {len(events)} events formatted.")
 
 
 def main():
-    username = os.environ.get("EDTEX_USERNAME")
-    password = os.environ.get("EDTEX_PASSWORD")
+    os.makedirs("public", exist_ok=True)
 
-    if not username or not password:
-        print("Missing credentials in environment variables.", file=sys.stderr)
-        sys.exit(1)
+    for student in STUDENT_PROFILES:
+        user = os.environ.get(student["env_user"])
+        pwd = os.environ.get(student["env_pass"])
 
-    token = authenticate(username, password)
-    events = fetch_timetable(token)
+        if not user or not pwd:
+            print(f"Skipping {student['name']}: Missing environment variables {student['env_user']}/{student['env_pass']}")
+            continue
 
-    # Merge custom events if submitted via form
-    if os.path.exists("custom_events.json"):
-        try:
-            with open("custom_events.json", "r", encoding="utf-8") as f:
-                custom_events = json.load(f)
-                if isinstance(custom_events, list):
-                    events.extend(custom_events)
-                    print(f"Loaded {len(custom_events)} manual events.")
-        except Exception as e:
-            print(f"Error reading custom_events.json: {e}")
+        print(f"Processing schedule for {student['name']}...")
+        token = authenticate(user, pwd)
+        if not token:
+            continue
 
-    generate_ics(events)
+        events = fetch_timetable(token)
+
+        # Merge custom manual events only for your personal profile
+        if student.get("include_custom_events") and os.path.exists("custom_events.json"):
+            try:
+                with open("custom_events.json", "r", encoding="utf-8") as f:
+                    custom_events = json.load(f)
+                    if isinstance(custom_events, list):
+                        events.extend(custom_events)
+                        print(f"Merged {len(custom_events)} custom events for {student['name']}.")
+            except Exception as e:
+                print(f"Error reading custom_events.json: {e}")
+
+        output_file = os.path.join("public", student["ics_file"])
+        generate_ics(events, output_file, student["cal_name"])
+
+    # Update index.html to list both download links
+    with open("public/index.html", "w", encoding="utf-8") as f:
+        f.write(
+            "<h1>TAPMI Timetable Feeds</h1>"
+            "<ul>"
+            "<li><a href='timetable.ics'>Batch S1 Timetable (Main)</a></li>"
+            "<li><a href='timetable_donna.ics'>Donna Timetable</a></li>"
+            "</ul>"
+        )
 
 
 if __name__ == "__main__":
