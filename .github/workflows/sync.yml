@@ -2,7 +2,7 @@ name: Sync Timetable Feed
 
 on:
   schedule:
-    - cron: '17,47 * * * *'  # Runs at :17 and :47 past the hour (bypasses congested peak times)
+    - cron: '19,49 * * * *'  # Runs at :19 and :49 past the hour
   workflow_dispatch:
 
 permissions:
