@@ -280,6 +280,9 @@ def fetch_timetable(token, student):
 
 def format_iso_to_ical(iso_str):
     dt = datetime.datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        # Registro returns naive timestamps in Asia/Kolkata local time.
+        dt = dt.replace(tzinfo=datetime.timezone(datetime.timedelta(hours=5, minutes=30)))
     return dt.astimezone(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
