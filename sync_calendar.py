@@ -7,7 +7,7 @@ import urllib.request
 
 AUTH_URL = "https://registro-tapmi-manipal.edtex.in/api//api/authenticate"
 TERM_SESSIONS_BASE_URL = "https://registro-tapmi-manipal.edtex.in/api//api/student-term-sessions-for-timetable"
-STUDENT_TERMS_URL = "https://registro-tapmi-manipal.edtex.in/api//api/student-terms"
+# Registro frontend endpoint for the signed-in student\nSTUDENT_TERMS_URL = "https://registro-tapmi-manipal.edtex.in/api//api/get-terms-for-student"
 
 BASE_HEADERS = {
     "Accept": "application/json, text/plain, */*",
