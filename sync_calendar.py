@@ -2,6 +2,7 @@ import datetime
 import hashlib
 import json
 import os
+import shutil
 import sys
 import urllib.request
 
@@ -44,21 +45,23 @@ COURSE_MAPPING = {
 # Student batch configurations with exact verified term IDs
 STUDENT_PROFILES = [
     {
-        "name": "Arush (Main)",
+        "name": "IPM 1 (2026-2029)",
         "env_user": "EDTEX_USERNAME",
         "env_pass": "EDTEX_PASSWORD",
         "default_term_id": "8a8280869e224593019e262b498e0551",
-        "ics_file": "timetable.ics",
-        "cal_name": "TAPMI Classes - S1",
+        "ics_file": "ipm1-2026-2029.ics",
+        "legacy_ics_files": ["timetable.ics"],
+        "cal_name": "TAPMI Classes - IPM 1 (2026-2029)",
         "include_custom_events": True,
     },
     {
-        "name": "IPM 25-30",
+        "name": "IPM 2 (2025-2028)",
         "env_user": "EDTEX_USERNAME_DONNA",
         "env_pass": "EDTEX_PASSWORD_DONNA",
         "default_term_id": "8a8280869d49352c019e16ca6ca30045",
-        "ics_file": "ipm25-30.ics",
-        "cal_name": "TAPMI Classes - IPM 25-30",
+        "ics_file": "ipm2-2025-2028.ics",
+        "legacy_ics_files": ["ipm25-30.ics"],
+        "cal_name": "TAPMI Classes - IPM 2 (2025-2028)",
         "include_custom_events": False,
     },
 ]
@@ -382,14 +385,16 @@ def main():
 
         output_file = os.path.join("public", student["ics_file"])
         generate_ics(events, output_file, student["cal_name"])
+        for alias in student.get("legacy_ics_files", []):
+            shutil.copyfile(output_file, os.path.join("public", alias))
 
     # Update index.html to list both download links
     with open("public/index.html", "w", encoding="utf-8") as f:
         f.write(
             "<h1>TAPMI Timetable Feeds</h1>"
             "<ul>"
-            "<li><a href='timetable.ics'>Batch S1 Timetable (Main)</a></li>"
-            "<li><a href='ipm25-30.ics'>IPM 2025-30 Timetable</a></li>"
+            "<li><a href='ipm1-2026-2029.ics'>IPM 1 (2026-2029)</a></li>"
+            "<li><a href='ipm2-2025-2028.ics'>IPM 2 (2025-2028)</a></li>"
             "</ul>"
         )
 
