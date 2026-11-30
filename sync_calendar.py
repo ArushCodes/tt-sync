@@ -132,60 +132,86 @@ def is_active_term(term):
     )
 
 
-def fetch_active_term_id(token, fallback_term_id):
-    """Prefer an active term; avoid silently selecting an inactive historical term."""
+def term_id_from(term):
+    if not isinstance(term, dict):
+        return None
+    return term.get("id") or term.get("termId") or term.get("term_id")
+
+
+def fetch_term_ids(token, fallback_term_id):
+    """Return every term Registro makes available to this student or batch."""
     headers = {**BASE_HEADERS, "token": token}
+    terms = []
+    batch_ids = set()
+
     try:
         req = urllib.request.Request(STUDENT_TERMS_URL, headers=headers)
         with urllib.request.urlopen(req) as resp:
             student_terms = extract_term_list(json.loads(resp.read().decode("utf-8")))
 
         for term in student_terms:
-            if is_active_term(term):
-                term_id = term.get("id") or term.get("termId")
-                if term_id:
-                    print(f"Using active student term {term.get('termLabel')!r}.")
-                    return term_id
-
-        student_term = next(
-            (term for term in student_terms if isinstance(term, dict)), {}
-        )
-        batch_id = student_term.get("batchId")
-        if batch_id:
-            try:
-                url = f"{BATCH_TERMS_URL}/{batch_id}"
-                req = urllib.request.Request(url, headers=headers)
-                with urllib.request.urlopen(req) as resp:
-                    batch_terms = extract_term_list(json.loads(resp.read().decode("utf-8")))
-                for term in batch_terms:
-                    if is_active_term(term):
-                        term_id = term.get("id") or term.get("termId")
-                        if term_id:
-                            print(f"Using active batch term {term.get('termLabel')!r}.")
-                            return term_id
-            except Exception as e:
-                print(f"Notice: Batch term lookup failed ({e}).")
-
-        print(f"Notice: Registro returned no active term; using configured fallback {fallback_term_id}.")
+            term_id = term_id_from(term)
+            if term_id:
+                terms.append(term_id)
+            if isinstance(term, dict):
+                batch_id = term.get("batchId") or term.get("batch_id")
+                if batch_id:
+                    batch_ids.add(str(batch_id))
     except Exception as e:
-        print(f"Notice: Term lookup failed ({e}), using configured fallback {fallback_term_id}")
+        print(f"Notice: Student term lookup failed ({e}).")
 
-    return fallback_term_id
+    for batch_id in batch_ids:
+        try:
+            url = f"{BATCH_TERMS_URL}/{batch_id}"
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req) as resp:
+                batch_terms = extract_term_list(json.loads(resp.read().decode("utf-8")))
+            terms.extend(
+                term_id for term in batch_terms
+                if (term_id := term_id_from(term))
+            )
+        except Exception as e:
+            print(f"Notice: Batch term lookup failed for {batch_id} ({e}).")
+
+    # Keep Registro's order, while removing duplicate IDs.
+    unique_terms = list(dict.fromkeys(terms))
+    if unique_terms:
+        print(f"Found {len(unique_terms)} available term(s): {', '.join(unique_terms)}")
+        return unique_terms
+
+    print(f"Notice: Registro returned no terms; using configured fallback {fallback_term_id}.")
+    return [fallback_term_id]
+
 
 def fetch_timetable(token, default_term_id):
-    term_id = fetch_active_term_id(token, default_term_id)
-    timetable_url = f"{TERM_SESSIONS_BASE_URL}/{term_id}/true"
     headers = {**BASE_HEADERS, "token": token}
-    req = urllib.request.Request(timetable_url, headers=headers)
-    try:
-        with urllib.request.urlopen(req) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            result = data.get("data")
-            return result if isinstance(result, list) else []
-    except Exception as e:
-        print(f"Error fetching timetable for term {term_id}: {e}", file=sys.stderr)
-        return []
+    events_by_key = {}
 
+    for term_id in fetch_term_ids(token, default_term_id):
+        timetable_url = f"{TERM_SESSIONS_BASE_URL}/{term_id}/true"
+        req = urllib.request.Request(timetable_url, headers=headers)
+        try:
+            with urllib.request.urlopen(req) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                result = data.get("data")
+                term_events = result if isinstance(result, list) else []
+                print(f"Fetched {len(term_events)} class(es) from term {term_id}.")
+                for item in term_events:
+                    if not isinstance(item, dict):
+                        continue
+                    # Identical sessions can appear in more than one term response.
+                    key = (
+                        item.get("start"),
+                        item.get("end"),
+                        item.get("course"),
+                        item.get("session_number"),
+                        item.get("title"),
+                    )
+                    events_by_key[key] = item
+        except Exception as e:
+            print(f"Error fetching timetable for term {term_id}: {e}", file=sys.stderr)
+
+    return list(events_by_key.values())
 
 def format_iso_to_ical(iso_str):
     dt = datetime.datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
