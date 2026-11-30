@@ -1,6 +1,12 @@
 name: Sync Timetable Feed
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/sync.yml"
+      - "sync_calendar.py"
   schedule:
     - cron: '19,49 * * * *'  # Runs at :19 and :49 past the hour
   workflow_dispatch:
