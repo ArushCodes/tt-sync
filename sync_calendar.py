@@ -126,20 +126,30 @@ def extract_term_list(payload):
     return data if isinstance(data, list) else []
 
 
+def is_active_term(term):
+    return isinstance(term, dict) and any(
+        term.get(key) for key in ("isActive", "currentTerm", "active")
+    )
+
+
 def fetch_active_term_id(token, fallback_term_id):
-    """Uses Registro's active batch term when the student's last term is inactive."""
+    """Prefer an active term; avoid silently selecting an inactive historical term."""
     headers = {**BASE_HEADERS, "token": token}
     try:
         req = urllib.request.Request(STUDENT_TERMS_URL, headers=headers)
         with urllib.request.urlopen(req) as resp:
             student_terms = extract_term_list(json.loads(resp.read().decode("utf-8")))
 
-        student_term = student_terms[0] if student_terms and isinstance(student_terms[0], dict) else {}
-        student_term_id = student_term.get("id") or student_term.get("termId")
-        if student_term.get("isActive") or student_term.get("currentTerm") or student_term.get("active"):
-            print("Registro returned an active term for this student.")
-            return student_term_id
+        for term in student_terms:
+            if is_active_term(term):
+                term_id = term.get("id") or term.get("termId")
+                if term_id:
+                    print(f"Using active student term {term.get('termLabel')!r}.")
+                    return term_id
 
+        student_term = next(
+            (term for term in student_terms if isinstance(term, dict)), {}
+        )
         batch_id = student_term.get("batchId")
         if batch_id:
             try:
@@ -147,25 +157,18 @@ def fetch_active_term_id(token, fallback_term_id):
                 req = urllib.request.Request(url, headers=headers)
                 with urllib.request.urlopen(req) as resp:
                     batch_terms = extract_term_list(json.loads(resp.read().decode("utf-8")))
-
-                print(f"Batch term lookup returned {len(batch_terms)} candidates.")
                 for term in batch_terms:
-                    if not isinstance(term, dict):
-                        continue
-                    if term.get("isActive") or term.get("currentTerm") or term.get("active"):
+                    if is_active_term(term):
                         term_id = term.get("id") or term.get("termId")
-                        print(f"Selected active batch term {term.get('termLabel')!r}.")
                         if term_id:
+                            print(f"Using active batch term {term.get('termLabel')!r}.")
                             return term_id
             except Exception as e:
                 print(f"Notice: Batch term lookup failed ({e}).")
 
-        if student_term_id:
-            print(f"Using student's listed term {student_term.get('termLabel')!r}.")
-            return student_term_id
-        print(f"Notice: No student or active batch term found; using default term {fallback_term_id}.")
+        print(f"Notice: Registro returned no active term; using configured fallback {fallback_term_id}.")
     except Exception as e:
-        print(f"Notice: Term lookup failed ({e}), using default term {fallback_term_id}")
+        print(f"Notice: Term lookup failed ({e}), using configured fallback {fallback_term_id}")
 
     return fallback_term_id
 
