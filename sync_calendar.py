@@ -131,9 +131,16 @@ def fetch_active_term_id(token, fallback_term_id):
             )
             if isinstance(terms, list) and len(terms) > 0:
                 for term in terms:
-                    if isinstance(term, dict) and (term.get("isActive") or term.get("currentTerm")):
-                        print("Selected a term marked active by Registro.")
-                        return term.get("id") or term.get("termId")
+                    if isinstance(term, dict):
+                        term_id = term.get("id") or term.get("termId")
+                        print(
+                            f"Term diagnostic: label={term.get('termLabel')!r}, "
+                            f"active={term.get('active')!r}, courses={term.get('coursesCount')!r}, "
+                            f"matches_fallback={term_id == fallback_term_id}"
+                        )
+                        if term.get("isActive") or term.get("currentTerm") or term.get("active"):
+                            print("Selected a term marked active by Registro.")
+                            return term_id
                 print(f"Selected the last of {len(terms)} returned terms (no active flag found).")
                 return terms[-1].get("id") or terms[-1].get("termId")
     except Exception as e:
