@@ -10,6 +10,7 @@ TERM_SESSIONS_BASE_URL = "https://registro-tapmi-manipal.edtex.in/api//api/stude
 # Registro frontend endpoint for the signed-in student
 STUDENT_TERMS_URL = "https://registro-tapmi-manipal.edtex.in/api//api/get-terms-for-student"
 BATCH_TERMS_URL = "https://registro-tapmi-manipal.edtex.in/api//api/get-terms-by-batch"
+ACADEMIC_YEAR_TERMS_URL = "https://registro-tapmi-manipal.edtex.in/api//api/get-terms-by-academic-year"
 
 BASE_HEADERS = {
     "Accept": "application/json, text/plain, */*",
@@ -143,6 +144,7 @@ def fetch_term_ids(token, fallback_term_id):
     headers = {**BASE_HEADERS, "token": token}
     terms = []
     batch_ids = set()
+    academic_year_ids = set()
 
     try:
         req = urllib.request.Request(STUDENT_TERMS_URL, headers=headers)
@@ -154,9 +156,22 @@ def fetch_term_ids(token, fallback_term_id):
             if term_id:
                 terms.append(term_id)
             if isinstance(term, dict):
+                batch = term.get("batch")
                 batch_id = term.get("batchId") or term.get("batch_id")
+                if not batch_id and isinstance(batch, dict):
+                    batch_id = batch.get("id") or batch.get("batchId")
                 if batch_id:
                     batch_ids.add(str(batch_id))
+
+                academic_year = term.get("academicYear")
+                academic_year_id = (
+                    term.get("academicYearId")
+                    or term.get("academic_year_id")
+                )
+                if not academic_year_id and isinstance(academic_year, dict):
+                    academic_year_id = academic_year.get("id")
+                if academic_year_id:
+                    academic_year_ids.add(str(academic_year_id))
     except Exception as e:
         print(f"Notice: Student term lookup failed ({e}).")
 
@@ -170,48 +185,40 @@ def fetch_term_ids(token, fallback_term_id):
                 term_id for term in batch_terms
                 if (term_id := term_id_from(term))
             )
+            for term in batch_terms:
+                if isinstance(term, dict):
+                    academic_year = term.get("academicYear")
+                    academic_year_id = (
+                        term.get("academicYearId")
+                        or term.get("academic_year_id")
+                    )
+                    if not academic_year_id and isinstance(academic_year, dict):
+                        academic_year_id = academic_year.get("id")
+                    if academic_year_id:
+                        academic_year_ids.add(str(academic_year_id))
         except Exception as e:
             print(f"Notice: Batch term lookup failed for {batch_id} ({e}).")
 
-    # Keep Registro's order, while removing duplicate IDs.
-    unique_terms = list(dict.fromkeys(terms))
-    if unique_terms:
-        print(f"Found {len(unique_terms)} available term(s): {', '.join(unique_terms)}")
-        return unique_terms
-
-    print(f"Notice: Registro returned no terms; using configured fallback {fallback_term_id}.")
-    return [fallback_term_id]
-
-
-def fetch_timetable(token, default_term_id):
-    headers = {**BASE_HEADERS, "token": token}
-    events_by_key = {}
-
-    for term_id in fetch_term_ids(token, default_term_id):
-        timetable_url = f"{TERM_SESSIONS_BASE_URL}/{term_id}/true"
-        req = urllib.request.Request(timetable_url, headers=headers)
+    for academic_year_id in academic_year_ids:
         try:
+            url = f"{ACADEMIC_YEAR_TERMS_URL}/{academic_year_id}"
+            req = urllib.request.Request(url, headers=headers)
             with urllib.request.urlopen(req) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                result = data.get("data")
-                term_events = result if isinstance(result, list) else []
-                print(f"Fetched {len(term_events)} class(es) from term {term_id}.")
-                for item in term_events:
-                    if not isinstance(item, dict):
-                        continue
-                    # Identical sessions can appear in more than one term response.
-                    key = (
-                        item.get("start"),
-                        item.get("end"),
-                        item.get("course"),
-                        item.get("session_number"),
-                        item.get("title"),
-                    )
-                    events_by_key[key] = item
+                year_terms = extract_term_list(json.loads(resp.read().decode("utf-8")))
+            terms.extend(
+                term_id for term in year_terms
+                if (term_id := term_id_from(term))
+            )
         except Exception as e:
-            print(f"Error fetching timetable for term {term_id}: {e}", file=sys.stderr)
+            print(f"Notice: Academic-year term lookup failed for {academic_year_id} ({e}).")
 
-    return list(events_by_key.values())
+    # Include the configured known term as well, since Registro can return only
+    # the currently assigned term even when another term has timetable sessions.
+    terms.append(fallback_term_id)
+    unique_terms = list(dict.fromkeys(terms))
+    print(f"Found {len(unique_terms)} available term(s): {', '.join(unique_terms)}")
+    return unique_terms
+
 
 def format_iso_to_ical(iso_str):
     dt = datetime.datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
