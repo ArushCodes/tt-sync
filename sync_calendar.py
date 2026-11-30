@@ -9,6 +9,7 @@ AUTH_URL = "https://registro-tapmi-manipal.edtex.in/api//api/authenticate"
 TERM_SESSIONS_BASE_URL = "https://registro-tapmi-manipal.edtex.in/api//api/student-term-sessions-for-timetable"
 # Registro frontend endpoint for the signed-in student
 STUDENT_TERMS_URL = "https://registro-tapmi-manipal.edtex.in/api//api/get-terms-for-student"
+BATCH_TERMS_URL = "https://registro-tapmi-manipal.edtex.in/api//api/get-terms-by-batch"
 
 BASE_HEADERS = {
     "Accept": "application/json, text/plain, */*",
@@ -113,41 +114,60 @@ def authenticate(username, password):
         return None
 
 
+def extract_term_list(payload):
+    """Extracts a term list from Registro's common API response wrappers."""
+    data = payload.get("data", []) if isinstance(payload, dict) else []
+    if isinstance(data, dict):
+        for key in ("terms", "data", "items", "content"):
+            value = data.get(key)
+            if isinstance(value, list):
+                return value
+        return []
+    return data if isinstance(data, list) else []
+
+
 def fetch_active_term_id(token, fallback_term_id):
-    """Parses data.terms from /student-terms, or uses the batch's fallback term ID."""
+    """Uses Registro's active batch term when the student's last term is inactive."""
     headers = {**BASE_HEADERS, "token": token}
-    req = urllib.request.Request(STUDENT_TERMS_URL, headers=headers)
     try:
+        req = urllib.request.Request(STUDENT_TERMS_URL, headers=headers)
         with urllib.request.urlopen(req) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            terms_data = data.get("data", {}) if isinstance(data, dict) else {}
-            terms = terms_data.get("terms", []) if isinstance(terms_data, dict) else terms_data
-            term_keys = sorted({key for term in terms if isinstance(term, dict) for key in term})
-            data_keys = sorted(terms_data) if isinstance(terms_data, dict) else []
-            print(
-                f"Term lookup shape: root_keys={sorted(data) if isinstance(data, dict) else type(data).__name__}, "
-                f"data_type={type(terms_data).__name__}, data_keys={data_keys}, "
-                f"terms_count={len(terms) if isinstance(terms, list) else 'n/a'}, term_keys={term_keys}"
-            )
-            if isinstance(terms, list) and len(terms) > 0:
-                for term in terms:
-                    if isinstance(term, dict):
+            student_terms = extract_term_list(json.loads(resp.read().decode("utf-8")))
+
+        student_term = student_terms[0] if student_terms and isinstance(student_terms[0], dict) else {}
+        student_term_id = student_term.get("id") or student_term.get("termId")
+        if student_term.get("isActive") or student_term.get("currentTerm") or student_term.get("active"):
+            print("Registro returned an active term for this student.")
+            return student_term_id
+
+        batch_id = student_term.get("batchId")
+        if batch_id:
+            try:
+                url = f"{BATCH_TERMS_URL}/{batch_id}"
+                req = urllib.request.Request(url, headers=headers)
+                with urllib.request.urlopen(req) as resp:
+                    batch_terms = extract_term_list(json.loads(resp.read().decode("utf-8")))
+
+                print(f"Batch term lookup returned {len(batch_terms)} candidates.")
+                for term in batch_terms:
+                    if not isinstance(term, dict):
+                        continue
+                    if term.get("isActive") or term.get("currentTerm") or term.get("active"):
                         term_id = term.get("id") or term.get("termId")
-                        print(
-                            f"Term diagnostic: label={term.get('termLabel')!r}, "
-                            f"active={term.get('active')!r}, courses={term.get('coursesCount')!r}, "
-                            f"matches_fallback={term_id == fallback_term_id}"
-                        )
-                        if term.get("isActive") or term.get("currentTerm") or term.get("active"):
-                            print("Selected a term marked active by Registro.")
+                        print(f"Selected active batch term {term.get('termLabel')!r}.")
+                        if term_id:
                             return term_id
-                print(f"Selected the last of {len(terms)} returned terms (no active flag found).")
-                return terms[-1].get("id") or terms[-1].get("termId")
+            except Exception as e:
+                print(f"Notice: Batch term lookup failed ({e}).")
+
+        if student_term_id:
+            print(f"Using student's listed term {student_term.get('termLabel')!r}.")
+            return student_term_id
+        print(f"Notice: No student or active batch term found; using default term {fallback_term_id}.")
     except Exception as e:
         print(f"Notice: Term lookup failed ({e}), using default term {fallback_term_id}")
-    
-    return fallback_term_id
 
+    return fallback_term_id
 
 def fetch_timetable(token, default_term_id):
     term_id = fetch_active_term_id(token, default_term_id)
