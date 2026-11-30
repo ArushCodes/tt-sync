@@ -11,6 +11,7 @@ TERM_SESSIONS_BASE_URL = "https://registro-tapmi-manipal.edtex.in/api//api/stude
 # Registro frontend endpoint for the signed-in student
 STUDENT_TERMS_URL = "https://registro-tapmi-manipal.edtex.in/api//api/get-terms-for-student"
 BATCH_TERMS_URL = "https://registro-tapmi-manipal.edtex.in/api//api/get-terms-by-batch"
+TERM_SETTINGS_URL = "https://registro-tapmi-manipal.edtex.in/api//api/get-term-settings"
 ACADEMIC_YEAR_TERMS_URL = "https://registro-tapmi-manipal.edtex.in/api//api/get-terms-by-academic-year"
 
 BASE_HEADERS = {
@@ -46,6 +47,7 @@ COURSE_MAPPING = {
 STUDENT_PROFILES = [
     {
         "name": "IPM 1 (2026-2029)",
+        "academic_batch_label": "2026-2029",
         "env_user": "EDTEX_USERNAME",
         "env_pass": "EDTEX_PASSWORD",
         "default_term_id": "8a8280869e224593019e262b498e0551",
@@ -56,6 +58,7 @@ STUDENT_PROFILES = [
     },
     {
         "name": "IPM 2 (2025-2028)",
+        "academic_batch_label": "2025-2028",
         "env_user": "EDTEX_USERNAME_DONNA",
         "env_pass": "EDTEX_PASSWORD_DONNA",
         "default_term_id": "8a8280869d49352c019e16ca6ca30045",
@@ -142,8 +145,10 @@ def term_id_from(term):
     return term.get("id") or term.get("termId") or term.get("term_id")
 
 
-def fetch_term_ids(token, fallback_term_id):
-    """Return every term Registro makes available to this student or batch."""
+def fetch_term_ids(token, student):
+    """Return every student, batch, academic-year, and batch-year term."""
+    fallback_term_id = student["default_term_id"]
+    academic_batch_label = student.get("academic_batch_label")
     headers = {**BASE_HEADERS, "token": token}
     terms = []
     batch_ids = set()
@@ -215,6 +220,24 @@ def fetch_term_ids(token, fallback_term_id):
         except Exception as e:
             print(f"Notice: Academic-year term lookup failed for {academic_year_id} ({e}).")
 
+    # The student endpoint can contain only an old term. Registro's term
+    # settings endpoint lists active terms by academic batch, including current
+    # terms the student endpoint may omit.
+    if academic_batch_label:
+        try:
+            req = urllib.request.Request(TERM_SETTINGS_URL, headers=headers)
+            with urllib.request.urlopen(req) as resp:
+                configured_terms = extract_term_list(json.loads(resp.read().decode("utf-8")))
+            for term in configured_terms:
+                if not isinstance(term, dict):
+                    continue
+                if str(term.get("academicBatchLabel", "")).strip() == academic_batch_label:
+                    term_id = term_id_from(term)
+                    if term_id:
+                        terms.append(term_id)
+        except Exception as e:
+            print(f"Notice: Batch-year term lookup failed ({e}).")
+
     # Include the configured known term as well, since Registro can return only
     # the currently assigned term even when another term has timetable sessions.
     terms.append(fallback_term_id)
@@ -224,11 +247,12 @@ def fetch_term_ids(token, fallback_term_id):
 
 
 
-def fetch_timetable(token, default_term_id):
+def fetch_timetable(token, student):
     headers = {**BASE_HEADERS, "token": token}
+    default_term_id = student["default_term_id"]
     events_by_key = {}
 
-    for term_id in fetch_term_ids(token, default_term_id):
+    for term_id in fetch_term_ids(token, student):
         timetable_url = f"{TERM_SESSIONS_BASE_URL}/{term_id}/true"
         req = urllib.request.Request(timetable_url, headers=headers)
         try:
@@ -369,7 +393,7 @@ def main():
         if not token:
             continue
 
-        events = fetch_timetable(token, student["default_term_id"])
+        events = fetch_timetable(token, student)
         events = events or []
 
         # Merge custom manual events only for your personal profile
