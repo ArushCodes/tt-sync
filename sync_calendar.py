@@ -120,13 +120,21 @@ def fetch_active_term_id(token, fallback_term_id):
     try:
         with urllib.request.urlopen(req) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-            # Handles data -> terms array
-            terms_data = data.get("data", {})
+            terms_data = data.get("data", {}) if isinstance(data, dict) else {}
             terms = terms_data.get("terms", []) if isinstance(terms_data, dict) else terms_data
+            term_keys = sorted({key for term in terms if isinstance(term, dict) for key in term})
+            data_keys = sorted(terms_data) if isinstance(terms_data, dict) else []
+            print(
+                f"Term lookup shape: root_keys={sorted(data) if isinstance(data, dict) else type(data).__name__}, "
+                f"data_type={type(terms_data).__name__}, data_keys={data_keys}, "
+                f"terms_count={len(terms) if isinstance(terms, list) else 'n/a'}, term_keys={term_keys}"
+            )
             if isinstance(terms, list) and len(terms) > 0:
                 for term in terms:
-                    if term.get("isActive") or term.get("currentTerm"):
+                    if isinstance(term, dict) and (term.get("isActive") or term.get("currentTerm")):
+                        print("Selected a term marked active by Registro.")
                         return term.get("id") or term.get("termId")
+                print(f"Selected the last of {len(terms)} returned terms (no active flag found).")
                 return terms[-1].get("id") or terms[-1].get("termId")
     except Exception as e:
         print(f"Notice: Term lookup failed ({e}), using default term {fallback_term_id}")
