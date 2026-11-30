@@ -220,6 +220,37 @@ def fetch_term_ids(token, fallback_term_id):
     return unique_terms
 
 
+
+def fetch_timetable(token, default_term_id):
+    headers = {**BASE_HEADERS, "token": token}
+    events_by_key = {}
+
+    for term_id in fetch_term_ids(token, default_term_id):
+        timetable_url = f"{TERM_SESSIONS_BASE_URL}/{term_id}/true"
+        req = urllib.request.Request(timetable_url, headers=headers)
+        try:
+            with urllib.request.urlopen(req) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                result = data.get("data")
+                term_events = result if isinstance(result, list) else []
+                print(f"Fetched {len(term_events)} class(es) from term {term_id}.")
+                for item in term_events:
+                    if not isinstance(item, dict):
+                        continue
+                    key = (
+                        item.get("start"),
+                        item.get("end"),
+                        item.get("course"),
+                        item.get("session_number"),
+                        item.get("title"),
+                    )
+                    events_by_key[key] = item
+        except Exception as e:
+            print(f"Error fetching timetable for term {term_id}: {e}", file=sys.stderr)
+
+    return list(events_by_key.values())
+
+
 def format_iso_to_ical(iso_str):
     dt = datetime.datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
     return dt.astimezone(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
